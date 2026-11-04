@@ -9,11 +9,12 @@
  */
 
 import { createServer } from 'node:http'
-import { readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { BrowserSession, BrowserTools, ToolError, resolveConfig } from './lib/browser.js'
+import { BrowserSession, BrowserTools, ToolError, launchPlan, resolveConfig } from './lib/browser.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ARTIFACTS = resolve(HERE, '..', 'artifacts')
@@ -185,7 +186,11 @@ async function main() {
 
   const { server, url } = await serve()
   const base = new URL(url).origin
-  const session = new BrowserSession(resolveConfig({ headless: true, channel: 'chrome' }))
+  // Hermetic: an empty profile directory keeps the self-test off the user's
+  // persisted ~/.dsh/browser-profile.
+  const session = new BrowserSession(
+    resolveConfig({ headless: true, channel: 'chrome', userDataDir: '' }),
+  )
   const tools = new BrowserTools(session, {
     resolvePath: (target) => resolve(target),
     attachImage: async () => null,
@@ -474,7 +479,50 @@ async function main() {
     server.close()
   }
 
+  await checkLaunchPlan(checker)
+
   return checker.report()
+}
+
+/**
+ * The profile/browser decision is separate from launching, so it can be tested
+ * without an installed browser. These checks guard the Chrome-less fallback:
+ * a fresh profile may claim Edge, while a profile that already has data (or a
+ * family marker) must not be silently opened by another browser.
+ */
+async function checkLaunchPlan(checker) {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-browser-plan-'))
+  try {
+    const config = resolveConfig({ channel: 'chrome', userDataDir: root, headless: true })
+    const fresh = await launchPlan(config, root)
+    const families = fresh.attempts.map((attempt) => attempt.family)
+    checker.check('fresh profile tries Chrome then Edge', families[0] === 'chrome' && families.includes('msedge'))
+    checker.check('fresh profile may download managed Chromium', fresh.allowDownload === true)
+
+    await writeFile(
+      join(root, '.dsh-browser.json'),
+      `${JSON.stringify({ version: 1, kind: 'channel', channel: 'msedge' })}\n`,
+    )
+    const bound = await launchPlan(config, root)
+    checker.check(
+      'marked profile keeps its browser family',
+      bound.attempts.length === 1 && bound.attempts[0].family === 'msedge',
+    )
+    checker.check(
+      'marked profile reports the ignored channel',
+      typeof bound.notice === 'string' && bound.notice.includes('msedge') && bound.notice.includes('chrome'),
+    )
+
+    await rm(join(root, '.dsh-browser.json'))
+    await writeFile(join(root, 'Local State'), '{}')
+    const copied = await launchPlan(config, root)
+    checker.check(
+      'copied profile only tries the configured browser',
+      copied.attempts.length === 1 && copied.attempts[0].family === 'chrome',
+    )
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 }
 
 main().then(

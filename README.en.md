@@ -2,120 +2,163 @@
 
 English | [简体中文](README.md)
 
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen)
+[![npm version](https://img.shields.io/npm/v/dsh-browser-use-native.svg)](https://www.npmjs.com/package/dsh-browser-use-native)
+[![license](https://img.shields.io/npm/l/dsh-browser-use-native.svg)](./LICENSE)
 
-`@local/browser-use-native` is a Host-side plugin for DSH (DeepSeek Harness). It drives a real
-Chromium through Playwright inside the Host process and exposes 17 `browser_*` tools to the
-model. Tools are registered via `ctx.tools`; the config only carries browser options, and
-Playwright is responsible for discovering a usable Chromium.
+`dsh-browser-use-native` is a DSH Host bundle that exposes 17 browser tools to the model
+(`browser_<name>`). It drives a real Chromium through Playwright inside the Host process:
+snapshots come from the Chrome Accessibility Tree, each actionable node gets a `uid`, and every
+action addresses an element by that `uid`.
 
-It targets agents that actually operate web pages: instead of dumping HTML, it renders a
-prunable accessibility-tree snapshot, assigns each actionable node a `uid` that stays stable
-across snapshots, and then clicks, fills, drags and downloads by `uid`.
+## Highlights
 
-> The package keeps the `@local/` scope on purpose: it is installed as a local `link:` bundle
-> and is not published to npm. `private: true` also prevents accidental publishing.
-
-## Features
-
-- **17 tools**: navigation, prunable snapshots, click, fill, hover, drag, key presses, file
-  upload, native downloads, script evaluation, multiple pages, console, network and dialogs.
-- **One browser per live agent**: started lazily on the first browser tool call; calls from the
-  same agent run serially; the browser is closed when the agent is disposed.
-- **a11y snapshots**: reads the Chrome Accessibility Tree per frame and gives actionable nodes
-  stable uids. Supports `selector` / `uid` scoping plus character, line and depth caps.
-- **Stable uids**: uids are keyed by DOM backend node id and reused across snapshots; page
-  navigation clears them, while iframe navigation clears only that frame. Stale uids produce a
-  clear error instead of clicking some other element.
-- **Action fallbacks**: when a plain click fails, it tries hit testing, a forced click, an
-  associated label click and finally a scripted click, reporting which fallback was used.
-- **Native downloads**: `download` fetches through `context.request` (shared cookies) and falls
-  back to an in-page `fetch`; `uid` mode captures Playwright's `download` event and otherwise
-  uses the link href.
-- **Screenshots**: either written to disk or returned to the model as an attachment.
-- **No hard-coded paths**: relative paths resolve against the current session working directory,
-  and `~` expands to the home directory.
+- **17 tools**: navigate, prunable snapshots, click, fill, hover, drag, key presses, file upload,
+  native downloads, script evaluation, multiple pages, console, network and dialogs.
+- **One browser per live Agent**: started lazily on the first browser tool call; calls from the
+  same Agent run serially; the browser closes when the Agent is released.
+- **a11y snapshots**: per-frame accessibility trees, stable uids, `selector` / `uid` scoping,
+  and character, line and depth caps. Truncation is reported explicitly.
+- **Stable uids**: keyed by DOM backend node id and reused across snapshots. Page navigation
+  clears them; iframe navigation clears only that frame. Stale uids produce a clear error.
+- **Resilient actions**: click falls back to hit testing, a forced click, an associated label
+  click and finally a scripted click, reporting which path was used.
+- **Native downloads**: `download` uses the shared browser context (cookies included), or
+  captures a Playwright download event triggered by a uid.
+- **Persistent profile** (`userDataDir`, default `~/.dsh/browser-profile`): logins, cookies and
+  extensions survive restarts, and the profile path can be edited from the Plugins page.
+- **No hard-coded browser paths**: Chrome, Edge and Playwright's Chromium are discovered at
+  runtime.
 
 ## Install
 
-Requirements: DSH with Host bundle plugin support, Node.js >= 20, and Chrome or Edge installed.
+### From npm (recommended)
+
+Open **Plugins → Add plugin** in DSH and enter:
+
+```text
+dsh-browser-use-native
+```
+
+Or use the CLI for a CLI-managed profile (`desktop` is owned by the desktop app, so use the
+Plugins page there):
 
 ```powershell
-git clone https://github.com/AythyaCrispus/dsh-browser-use-native.git
-cd dsh-browser-use-native
+dsh plugin --profile <profile> add dsh-browser-use-native
+```
+
+After an install or update, follow the `application` value returned by the plugin manager.
+Restart DSH (or disable and re-enable the plugin) when the Host module has already been loaded.
+
+### From a local checkout (development)
+
+Install Node dependencies once:
+
+```powershell
+cd dsh-plugin
 npm install --omit=dev
 ```
 
-Then install that directory through the plugin manager in a DSH session:
+Then install the directory through the plugin manager in a DSH session:
 
 ```text
-plugin_manager action=install_bundle target=<cloned directory>
+plugin_manager action=install_bundle target=<repository>/dsh-plugin
 ```
 
-The plugin is registered as a `link:` dependency, so it uses its own `node_modules`.
+### Browser requirement
 
-## Updating
+No manual browser install is normally needed:
 
-- **Config in `cordis.patch.yml`**: HMR re-configures the plugin and the change takes effect.
-- **`index.js` / `lib/*.js`**: the Host has already imported the module. Restart DSH, or disable
-  and re-enable the plugin (`set_plugin enabled=false/true`) to re-import it.
-- After installing or updating, trust the `application` returned by `plugin_manager`.
+- Chrome is used when installed.
+- Windows' built-in Edge is the fallback when Chrome is missing.
+- If neither exists, the plugin returns an actionable error. Set
+  `autoDownloadBrowser: true` to let it download Playwright Chromium (~300 MB, one-time) instead.
+  The download has a 90-second wait cap; if it is still running, the tool returns "retry shortly"
+  and the download continues in the background.
+- `executablePath` can always point at a specific Chromium build.
 
 ## Configuration
 
-Every tunable lives in the patch `config`; values are validated on activation, and an invalid
-value fails that row with an explanation.
+All values live under the bundle row in `cordis.patch.yml`. Invalid values fail the row with a
+clear reason.
 
 | Field | Default | Description |
 | --- | --- | --- |
 | `headless` | `true` | `false` shows the browser window |
-| `channel` | `chrome` | Playwright browser channel, e.g. `chrome` / `msedge`; empty means auto-detect |
-| `executablePath` | `''` | Optional Chromium executable; empty means auto-detect |
-| `slowMo` | `0` | Delay per action (ms) |
+| `channel` | `''` | Preferred Playwright channel (`chrome`, `msedge`, ...); empty means auto: Chrome → Edge → Playwright Chromium |
+| `executablePath` | `''` | Optional explicit Chromium executable; empty means auto-discovery |
+| `autoDownloadBrowser` | `false` | Download Playwright Chromium (~300 MB) when neither Chrome nor Edge exists |
+| `userDataDir` | `~/.dsh/browser-profile` | Persistent profile directory; empty string uses a temporary profile |
+| `slowMo` | `0` | Per-action delay in ms (debugging) |
 | `viewportWidth` | `1280` | Viewport width |
 | `viewportHeight` | `800` | Viewport height |
-| `actionTimeoutMs` | `5000` | Timeout for click / fill / hover and similar steps |
+| `actionTimeoutMs` | `5000` | Per-action timeout (click, fill, hover, ...) |
 | `navigationTimeoutMs` | `30000` | Navigation timeout |
 | `dialogPolicy` | `manual` | `manual` / `auto-dismiss` / `auto-accept` |
-| `dialogTimeoutMs` | `5000` | Watchdog timeout for pending dialogs in `manual` mode |
+| `dialogTimeoutMs` | `5000` | Fallback dialog handling time in `manual` mode |
 
-Discovery order: `executablePath` → `channel` → `chrome` → `msedge` → Playwright-managed
-Chromium. If everything fails, the tools return a summary of each attempt and suggest installing
-Chrome/Edge or setting `channel` / `executablePath`. No machine-specific paths in the patch.
+`userDataDir` expands `~`, `%USERPROFILE%` (Windows) and `${HOME}`. Relative paths resolve against
+the Host working directory.
 
-## Runtime behaviour
+## Browser discovery and profiles
 
-- **One browser per agent**: lazily started on the first browser tool call; tool calls for the
-  same agent run serially; its context/browser is closed when the agent is disposed and all of
-  them are closed when the plugin unloads.
-- **Snapshots**: calls `Accessibility.getFullAXTree` per frame, renders it as text and assigns
-  uids to actionable nodes. uids are written to `data-ba-uid` over CDP and registered in
-  `window.__baUidLookup` (so `evaluate_script` can reach elements inside shadow DOM). Same-process
-  iframes use page-level CDP with a `frameId`; OOPIFs get their own CDP session.
-- **Pruning**: `selector` drops a temporary marker inside the frame, resolves it to a backend node
-  id over CDP DOM, and renders only that AX subtree; `uid` reuses an existing backend node id.
-  Defaults: 20000 chars / 1200 lines, with `maxDepth`, `maxChars`, `maxLines` and `includeFrames`;
-  truncation is reported at the end.
-- **Waiting**: `wait_for` polls text, selectors and JS predicates across all frames and supports
-  `textGone` plus `visible` / `hidden` / `attached` / `detached` states.
-- **Observation**: console and network entries are collected from Playwright events; on main-frame
-  navigation they are archived into a preserved buffer, and default listings show only entries
-  since the last navigation.
-- **Dialogs**: `dialog` events are kept for `handle_dialog`; in `manual` mode a timeout watchdog
-  dismisses them so a serial client never hangs.
-- **Screenshots**: with `filePath` they are written to disk; otherwise they are stored through
-  `ctx.attachments.saveImages` and returned as an image content block. Without an attachment
-  service the tool asks for an explicit `filePath`.
-- **System prompt**: browser instructions are injected only when `take_snapshot` is visible to the
-  current agent.
+Launch order: `executablePath` → `channel` → `chrome` → `msedge` → Playwright-managed Chromium.
+When every candidate fails, the tool reports each attempt and how to fix it.
 
-## Tools
+A profile belongs to one browser family:
 
-17 tools: `click`, `download`, `fill`, `hover`, `drag`, `press_key`, `upload_file`,
-`evaluate_script`, `navigate_page`, `take_snapshot`, `take_screenshot`, `wait_for`, `list_pages`,
-`select_page`, `list_console_messages`, `list_network_requests`, `handle_dialog`. They are exposed
-to the model as `browser_<name>`.
+- **New/empty profile**: the candidates above are tried in order. A Chrome-less Windows machine
+  therefore falls back to Edge automatically. After a successful launch the family is recorded in
+  `.dsh-browser.json` inside the profile directory.
+- **Existing profile**: only the recorded family is used, so Chrome and Edge cannot migrate or
+  corrupt the same directory. To switch browsers, point `userDataDir` at a new/empty directory.
+- **Existing data without a marker** (for example a copied daily profile): only the configured
+  `channel` / `executablePath` is tried. An Edge profile copy must set `channel: msedge`.
+- **No usable browser**: a clear error is returned by default. Enable `autoDownloadBrowser` for the
+  automatic Chromium download.
+- If the configured channel differs from the saved family, the tool result explains that the
+  profile's browser is being reused.
+
+## Reusing a daily Chrome/Edge profile
+
+The default `~/.dsh/browser-profile` is a separate, clean Chrome profile. To reuse your daily
+logins, point `userDataDir` at a **copy** of the daily profile:
+
+```yaml
+- id: browser-use-native
+  config:
+    channel: chrome
+    headless: false
+    userDataDir: '~/.dsh/browser-profile-daily'
+```
+
+Notes:
+
+- **Never point at the default profile of a running browser.** Chrome 136+ refuses remote
+  debugging on its default User Data directory, and a running browser locks the cookie/LevelDB
+  files.
+- Close Chrome first and copy `%LOCALAPPDATA%\Google\Chrome\User Data` to the target directory.
+  Chrome 127+ App-Bound Encryption may invalidate a few cookies; logging in once on the copy fixes
+  them.
+- Only one browser process may use a profile directory. A second Agent using the same directory
+  falls back to a temporary profile and says so in the tool result. Give each Agent its own
+  directory.
+- Edge works the same way: set `channel: msedge` and point at a copy of Edge's User Data.
+- Treat the directory as login credentials: do not commit it or share it with untrusted plugins.
+
+## Runtime behavior
+
+- **One browser per Agent**: lazy start, serialized tool calls, closed when the Agent is disposed;
+  all browsers close when the plugin unloads.
+- **Snapshots**: per-frame `Accessibility.getFullAXTree`, rendered as text with uids injected via
+  CDP as `data-ba-uid` and registered in `window.__baUidLookup`. Same-process iframes share the
+  page CDP session; OOPIFs get their own session.
+- **Snapshot scoping**: `selector` is resolved through CDP DOM backend node ids; `uid` reuses the
+  existing backend id. Defaults are 20000 characters / 1200 lines, with `maxDepth`, `maxChars`,
+  `maxLines` and `includeFrames`.
+- **Console / network**: collected from Playwright events; main-frame navigation archives the
+  current buffers, and lists show only entries since the last navigation by default.
+- **Dialogs**: a watchdog resolves dialogs after `dialogTimeoutMs` in `manual` mode so a serial
+  client cannot deadlock; use `handle_dialog` to accept or dismiss them.
 
 ## Self-test
 
@@ -123,43 +166,30 @@ to the model as `browser_<name>`.
 node selftest.mjs
 ```
 
-The self-test does not need DSH: it starts a local HTTP server and headless Chrome and covers
-navigate, snapshot, selector/uid-scoped snapshots, stable uids, fill (input / select / hidden
-checkbox), hover, overlay click fallbacks, click, wait_for (text / textGone / selector / predicate /
-iframe), native downloads (URL and uid click), evaluate_script, upload_file, iframe, drag,
-press_key, screenshots (page / element / file), console, network, multiple pages, dialogs, stale-uid
-rejection, and the presence of all 17 tool methods — 49 checks in total. Artifacts go to
-`artifacts/`.
-
-## Files
-
-| File | Purpose |
-| --- | --- |
-| `package.json` | Bundle manifest, `dsh.bundle.patch`, `playwright-core` dependency, locale/icon exports |
-| `cordis.patch.yml` | Inserts the `browser-use-native` row; carries only tunables |
-| `index.js` | Host plugin entry: 17 tool definitions, per-agent session management, attachments, system prompt |
-| `lib/browser.js` | `BrowserSession` / `BrowserTools`: Chromium lifecycle, pages, logs, dialogs, actions |
-| `lib/snapshot.js` | AX-tree rendering, uid assignment, `data-ba-uid` CDP injection |
-| `selftest.mjs` | End-to-end self-test without DSH (local HTTP pages + a real Chromium) |
-| `locale/en.json` / `locale/zh.json` | Title and description shown in the plugin manager |
-| `icon.svg` | Plugin icon |
+Starts a local HTTP server and a real headless browser, then exercises all 17 tools: navigation,
+scoped snapshots, stable uids, selector/uid focus, fill (input/select/hidden checkbox), hover,
+click fallbacks, `wait_for` (text/textGone/selector/predicate/iframe), native downloads,
+`evaluate_script`, screenshots (page/element/file), console, network, multiple pages, dialogs,
+file upload, drag, stale uids, and browser/profile selection. 54 checks in total. Artifacts are
+written to the repository's `artifacts/` directory.
 
 ## Troubleshooting
 
 | Symptom | Fix |
 | --- | --- |
-| `playwright-core is not installed` | Run `npm install --omit=dev` in the repo directory |
-| `Could not launch a Chromium browser` | Install Chrome/Edge, or set `channel` / `executablePath` in the patch |
-| No `browser_*` tools listed | Make sure the plugin is installed and enabled; after JS changes disable/enable it or restart DSH |
-| Screenshot returns no image | The current model route does not accept images, or no attachment service is available; pass `filePath` |
-| Code changes have no effect | Restart DSH or disable/enable the plugin to re-import the linked package |
+| `playwright-core is not installed` | In a local `link:` install, run `npm install --omit=dev` in `dsh-plugin/`; npm installs include dependencies |
+| `Could not start a browser` | Install Chrome/Edge, set `channel`/`executablePath`, or enable `autoDownloadBrowser` |
+| `The profile … is bound to channel …` | The `userDataDir` belongs to another browser family; install that browser or use a new/empty directory |
+| `The profile … already contains browser data` | A copied profile has no marker; set the matching `channel` (for example `msedge`) or use a new directory |
+| `Downloading Playwright Chromium took longer than 90s` | The download continues in the background; retry shortly, set `PLAYWRIGHT_DOWNLOAD_HOST` to a mirror, or install Chrome/Edge |
+| `Could not open the browser profile at …` | Close the Chrome/Edge instance using that directory; do not point at its default User Data directory |
+| No **Configure** in the Plugins page | The client half did not load; check `dsh.client` and the `./client` export, then restart DSH |
+| Tool result starts with a profile-in-use notice | One directory supports one browser process; this call used a temporary profile. Give each Agent its own directory |
+| No `browser_*` tools | Confirm the plugin is installed and enabled; disable/enable it or restart DSH after changing JS |
+| No screenshot image | The model route may not accept images; pass `filePath` to write it to disk |
 
 ## Security
 
-This is an in-process Host plugin with the Host's process privileges; the Chromium it launches is
-not constrained by the workspace file sandbox. Only install plugin code you trust: the browser
-visits pages and runs JavaScript from `evaluate_script` on the model's instructions.
-
-## License
-
-[MIT](LICENSE)
+This plugin runs inside the Host process with Host privileges; the browser it launches is not
+constrained by the workspace file sandbox. It executes page JavaScript given by the model
+(`evaluate_script`), so only install trusted plugin code and only visit trusted sites.

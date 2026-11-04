@@ -1,12 +1,21 @@
 - insert:
     - id: browser-use-native
-      name: '@local/browser-use-native'
+      name: dsh-browser-use-native
       config:
-        # No executable path is stored here. The plugin finds an installed
-        # Chrome/Edge through Playwright's channel lookup and falls back to the
-        # Playwright-managed Chromium only when neither is available.
-        channel: chrome
+        # No executable path is stored here. Leave channel empty to pick the best
+        # available browser: configured executablePath/channel -> Chrome -> Edge
+        # -> Playwright's Chromium.
+        channel: ''
+        # Set true to let the plugin download Playwright Chromium (~300 MB) when
+        # both Chrome and Edge are missing. Off by default: the CDN can be slow
+        # or blocked, and a normal error is better than a long first call.
+        autoDownloadBrowser: false
         headless: true
+        # Optional: reuse a Chrome/Edge profile so logins and cookies persist
+        # across sessions. Point this at a dedicated or copied profile
+        # directory, never at the default profile of a running browser.
+        # `~` and `%ENV%` / ${ENV} are expanded on every platform.
+        # userDataDir: '~/.dsh/browser-profile'
         viewportWidth: 1280
         viewportHeight: 800
         actionTimeoutMs: 5000

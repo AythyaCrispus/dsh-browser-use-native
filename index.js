@@ -5,19 +5,49 @@
  * Configuration contains only browser options; Playwright discovers an
  * installed Chromium.
  *
- * @module @local/browser-use-native
+ * @module dsh-browser-use-native
  */
 
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 
-import { BrowserSession, BrowserTools, ToolError, resolveConfig } from './lib/browser.js'
+import Schema from '@deepseek-ai/schemastery'
+
+import {
+  BrowserSession,
+  BrowserTools,
+  DEFAULT_USER_DATA_DIR,
+  ToolError,
+  resolveConfig,
+} from './lib/browser.js'
 
 export const name = 'browser-use-native'
 export const inject = ['tools']
 
+/**
+ * Plugin config. `userDataDir` is volatile so the Plugins page can edit it at
+ * runtime; the next browser session picks the new value up without a restart.
+ */
+export const Config = Schema.object({
+  headless: Schema.boolean().default(true),
+  channel: Schema.string().default(''),
+  executablePath: Schema.string().default(''),
+  autoDownloadBrowser: Schema.boolean().default(false),
+  userDataDir: Schema.string().default(DEFAULT_USER_DATA_DIR).volatile(),
+  slowMo: Schema.number().min(0).default(0),
+  viewportWidth: Schema.number().step(1).min(1).default(1280),
+  viewportHeight: Schema.number().step(1).min(1).default(800),
+  actionTimeoutMs: Schema.number().step(1).min(1).default(5000),
+  navigationTimeoutMs: Schema.number().step(1).min(1).default(30000),
+  dialogPolicy: Schema.union(['manual', 'auto-dismiss', 'auto-accept']).default('manual'),
+  dialogTimeoutMs: Schema.number().step(1).min(1).default(5000),
+})
+
 const TOOL_PREFIX = 'browser_'
-const TOOL_TIMEOUT_MS = 120000
+// Long enough for an opt-in Chromium download (which has its own 90s wait) plus
+// a normal browser launch, without letting a wedged page hang a tool call for
+// ten minutes.
+const TOOL_TIMEOUT_MS = 3 * 60 * 1000
 
 const INSTRUCTIONS = `You control a real Chromium browser.
 
@@ -418,11 +448,19 @@ function expandHome(target) {
 
 /** One browser per live Agent, serialized per Agent. */
 class BrowserManager {
-  constructor(ctx, config) {
+  constructor(ctx, rawConfig) {
     this.ctx = ctx
-    this.config = config
+    this.rawConfig = rawConfig
+    // Validate once at mount so a bad config fails loudly, then re-read per
+    // session: volatile fields (userDataDir) change without a remount.
+    this.config = resolveConfig(rawConfig)
     this.sessions = new Map()
     this.closed = false
+  }
+
+  /** Resolve the current config, including volatile refs, for a new session. */
+  configForSession() {
+    return resolveConfig(this.rawConfig)
   }
 
   forAgent(agent) {
@@ -430,7 +468,7 @@ class BrowserManager {
     const existing = this.sessions.get(key)
     if (existing && !existing.closed) return existing
 
-    const session = new BrowserSession(this.config, this.ctx.logger)
+    const session = new BrowserSession(this.configForSession(), this.ctx.logger)
     const tools = new BrowserTools(session, {
       resolvePath: (target) => this.resolvePath(agent, target),
       attachImage: (data, mediaType) => this.attachImage(agent, data, mediaType),
@@ -493,6 +531,16 @@ class BrowserManager {
     await Promise.allSettled(entries.map((entry) => this.closeEntry(entry.key, entry)))
   }
 
+  /**
+   * Close every live browser so the next tool call starts from the current
+   * config. Running calls finish first; their browser closes right after.
+   */
+  async recycle() {
+    const entries = [...this.sessions.entries()]
+    for (const [key, entry] of entries) this.sessions.delete(key)
+    await Promise.allSettled(entries.map(([key, entry]) => this.closeEntry(key, entry)))
+  }
+
   cwdFor(agent) {
     try {
       const workingDirectory = this.ctx.get('workingDirectory')
@@ -530,7 +578,11 @@ function registerTool(ctx, manager, spec) {
     isConcurrencySafe: () => false,
     async execute(args, exec) {
       const input = args && typeof args === 'object' && !Array.isArray(args) ? args : {}
-      return manager.enqueue(exec.agent, (entry) => spec.run(entry.tools, input, exec))
+      return manager.enqueue(exec.agent, async (entry) => {
+        const notice = entry.session.takeStartupNotice()
+        const value = await spec.run(entry.tools, input, exec)
+        return notice ? `${notice}\n\n${value}` : value
+      })
     },
   })
 }
@@ -542,10 +594,17 @@ function registerTool(ctx, manager, spec) {
  * @param {Record<string, unknown>} [config] - Browser defaults; see README.
  */
 export function apply(ctx, config = {}) {
-  const resolved = resolveConfig(config)
-  const manager = new BrowserManager(ctx, resolved)
+  const manager = new BrowserManager(ctx, config)
 
   ctx.effect(() => () => manager.stopAll(), 'browser-use-native.sessions')
+
+  // A settings save updates volatile fields in place; drop live browsers so the
+  // next tool call opens the configured profile.
+  ctx.on('loader/volatile-update', () => {
+    manager.recycle().catch((error) => {
+      ctx.logger?.warn?.(`browser-use-native: could not recycle sessions: ${error}`)
+    })
+  })
 
   ctx.effect(() => {
     const disposers = TOOL_SPECS.map((spec) => registerTool(ctx, manager, spec))
