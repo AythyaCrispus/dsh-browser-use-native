@@ -10,6 +10,15 @@ English | [简体中文](README.md)
 snapshots come from the Chrome Accessibility Tree, each actionable node gets a `uid`, and every
 action addresses an element by that `uid`.
 
+## Compatibility update in 0.5.2
+
+- Supports DSH 0.3.0-rc.2 (`engines.dsh: ^0.3.0-rc.2`).
+- Fixed a first-call failure when a one-time startup notice is present (for example when another
+  Agent already owns the profile and this call falls back to a temporary one): the whole tool result
+  was coerced to a string and rejected by DSH's `output.schema` check. The notice is now prefixed
+  to `text`, preserving a screenshot attachment.
+- Fixed `data:` URL downloads with `;charset=...` parameters or a `;base64` flag.
+
 ## Highlights
 
 - **17 tools**: navigate, prunable snapshots, click, fill, hover, drag, key presses, file upload,
@@ -170,8 +179,9 @@ Starts a local HTTP server and a real headless browser, then exercises all 17 to
 scoped snapshots, stable uids, selector/uid focus, fill (input/select/hidden checkbox), hover,
 click fallbacks, `wait_for` (text/textGone/selector/predicate/iframe), native downloads,
 `evaluate_script`, screenshots (page/element/file), console, network, multiple pages, dialogs,
-file upload, drag, stale uids, and browser/profile selection. 54 checks in total. Artifacts are
-written to the repository's `artifacts/` directory.
+file upload, drag, stale uids, `data:` URL downloads, browser/profile selection, and the startup-notice
+output contract of a first call through a Host-shaped context (including the screenshot attachment).
+63 checks in total. Artifacts are written to the repository's `artifacts/` directory.
 
 ## Troubleshooting
 

@@ -7,6 +7,14 @@
 工具通过 `ctx.tools` 注册，模型侧名字为 `browser_<name>`（例如 `browser_take_snapshot`）。
 配置只包含浏览器参数；Playwright 负责发现可用的 Chromium。
 
+## 0.5.2 兼容性更新
+
+- 兼容 DSH 0.3.0-rc.2（`engines.dsh: ^0.3.0-rc.2`）。
+- 修复首次调用附带启动提示（例如 profile 被其他 Agent 占用、本次改用临时 profile）时，
+  整个工具返回值被拼成字符串、触发 DSH `output.schema` 校验失败的问题。提示现在写入
+  `text` 字段，截图附件保持不变。
+- 修复带 `;charset=…` 参数或 `;base64` 标志的 `data:` URL 下载。
+
 ## 功能
 
 - 17 个工具：导航、可裁剪快照、点击、填写、悬停、拖拽、按键、上传、原生下载、脚本执行、多页面、
@@ -199,7 +207,8 @@ node dsh-plugin/selftest.mjs
 快照、稳定 uid、fill（input/select/隐藏 checkbox）、hover、覆盖层点击回退、click、wait_for
 （text/textGone/selector/谓词/iframe）、原生下载（URL 与 uid 点击）、evaluate_script、
 upload_file、iframe、drag、press_key、截图（页面/元素/落盘）、console、network、多页面、
-dialog、过期 uid 失效，以及 17 个工具方法是否齐全。共 54 项检查，产物写在仓库 `artifacts/`。
+dialog、过期 uid 失效、data: URL 下载、17 个工具方法是否齐全，以及模拟 Host 校验的首次调用
+启动提示输出契约（含截图附件）。共 63 项检查，产物写在仓库 `artifacts/`。
 
 ## 工具
 

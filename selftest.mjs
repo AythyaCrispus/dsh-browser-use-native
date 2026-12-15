@@ -15,6 +15,7 @@ import { dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { BrowserSession, BrowserTools, ToolError, launchPlan, resolveConfig } from './lib/browser.js'
+import { apply as applyHostPlugin } from './index.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ARTIFACTS = resolve(HERE, '..', 'artifacts')
@@ -340,6 +341,28 @@ async function main() {
       (await readFile(urlDownload, 'utf8')) === 'downloaded body',
       urlDownloadResult.text,
     )
+    const dataDownload = join(ARTIFACTS, 'download-data.txt')
+    const dataDownloadResult = await tools.download({
+      url: 'data:text/plain;charset=utf-8,data%20url%20works',
+      filePath: dataDownload,
+      timeout: 10000,
+    })
+    checker.check(
+      'data URL download honors a charset parameter',
+      (await readFile(dataDownload, 'utf8')) === 'data url works',
+      dataDownloadResult.text,
+    )
+    const base64Download = join(ARTIFACTS, 'download-data-base64.bin')
+    const base64DownloadResult = await tools.download({
+      url: 'data:application/octet-stream;charset=utf-8;base64,aGVsbG8=',
+      filePath: base64Download,
+      timeout: 10000,
+    })
+    checker.check(
+      'base64 data URL download decodes its payload',
+      (await readFile(base64Download, 'utf8')) === 'hello',
+      base64DownloadResult.text,
+    )
     const downloadLink = session.findUid('link', 'Download file')
     if (downloadLink) {
       const clickedDownload = join(ARTIFACTS, 'download-clicked.txt')
@@ -481,6 +504,8 @@ async function main() {
 
   await checkLaunchPlan(checker)
 
+  await checkHostOutputContract(checker)
+
   return checker.report()
 }
 
@@ -522,6 +547,94 @@ async function checkLaunchPlan(checker) {
     )
   } finally {
     await rm(root, { recursive: true, force: true })
+  }
+}
+
+/**
+ * Load index.js with a minimal Host-shaped context to catch output-contract
+ * regressions on the first call. When another Agent already owns the profile,
+ * that call also carries a one-time startup notice: it must be prefixed to
+ * the canonical text field of the { text, image? } result, never coerced
+ * into a string (DSH 0.3 rejects that against the declared output.schema).
+ */
+async function checkHostOutputContract(checker) {
+  const profileDir = await mkdtemp(join(tmpdir(), 'dsh-browser-host-'))
+  const holder = new BrowserSession(resolveConfig({ headless: true, channel: 'chrome', userDataDir: profileDir }))
+  const registered = new Map()
+  const cleanups = []
+  const fakeImage = {
+    attachmentId: `sha256:${'0'.repeat(64)}`,
+    mediaType: 'image/png',
+    width: 1280,
+    height: 800,
+    bytes: 1,
+    name: 'browser-screenshot',
+  }
+  let savedImages = 0
+  const ctx = {
+    logger: { warn() {}, info() {}, debug() {} },
+    tools: {
+      register(definition) {
+        registered.set(definition.name, definition)
+        return () => registered.delete(definition.name)
+      },
+    },
+    effect(callback) {
+      const cleanup = callback()
+      if (typeof cleanup === 'function') cleanups.push(cleanup)
+      return () => {}
+    },
+    on() { return () => {} },
+    inject() { return () => {} },
+    get(name) {
+      if (name !== 'attachments') return undefined
+      return {
+        async saveImages(inputs) {
+          savedImages += inputs.length
+          return [fakeImage]
+        },
+      }
+    },
+  }
+  try {
+    await holder.start()
+    applyHostPlugin(ctx, { headless: true, channel: 'chrome', userDataDir: profileDir })
+    checker.check('host plugin registers 17 tools', registered.size === 17)
+    const screenshot = registered.get('browser_take_screenshot')
+    checker.check('host registers browser_take_screenshot', typeof screenshot?.execute === 'function')
+    if (!screenshot) return
+    const first = await screenshot.execute({ format: 'png' }, { agent: null })
+    checker.check(
+      'first call with startup notice returns a canonical object',
+      first !== null && typeof first === 'object' && typeof first.text === 'string',
+      `got ${typeof first}: ${String(first).slice(0, 160)}`,
+    )
+    checker.check(
+      'first call prefixes the startup notice to result.text',
+      typeof first?.text === 'string' && first.text.includes('already open for another Agent') && first.text.includes('Screenshot captured'),
+    )
+    checker.check(
+      'startup notice preserves the screenshot attachment',
+      first?.image?.attachmentId === fakeImage.attachmentId && savedImages === 1,
+    )
+    checker.check(
+      'notice result only has output schema fields',
+      first !== null && typeof first === 'object' && Object.keys(first).every((key) => key === 'text' || key === 'image'),
+    )
+    const listPages = registered.get('browser_list_pages')
+    const second = await listPages.execute({}, { agent: null })
+    checker.check(
+      'later call returns a plain result without repeating the notice',
+      second !== null && typeof second === 'object' && typeof second.text === 'string' && !second.text.includes('already open for another Agent'),
+    )
+  } catch (error) {
+    checker.check('host tool output contract', false, error instanceof Error ? error.stack : String(error))
+  } finally {
+    for (const cleanup of cleanups.reverse()) {
+      try { await cleanup() } catch {}
+    }
+    await holder.stop()
+    await rm(profileDir, { recursive: true, force: true })
   }
 }
 

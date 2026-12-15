@@ -568,6 +568,18 @@ class BrowserManager {
   }
 }
 
+/**
+ * Add a one-time startup notice to a tool result without changing its
+ * canonical output shape. DSH validates every successful return value
+ * against the declared `output.schema`, so the notice must be prefixed to
+ * the text field instead of coercing the result object to a string.
+ */
+function withStartupNotice(value, notice) {
+  if (!notice) return value
+  const output = typeof value === 'string' ? { text: value } : value
+  return { ...output, text: `${notice}\n\n${output.text}` }
+}
+
 function registerTool(ctx, manager, spec) {
   return ctx.tools.register({
     name: `${TOOL_PREFIX}${spec.name}`,
@@ -581,7 +593,7 @@ function registerTool(ctx, manager, spec) {
       return manager.enqueue(exec.agent, async (entry) => {
         const notice = entry.session.takeStartupNotice()
         const value = await spec.run(entry.tools, input, exec)
-        return notice ? `${notice}\n\n${value}` : value
+        return withStartupNotice(value, notice)
       })
     },
   })
